@@ -1,0 +1,12 @@
+{
+  "name": "dota-omg-online",
+  "version": "1.0.0",
+  "description": "DotA OMG · 0CD 抢装大乱斗 联机版",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
