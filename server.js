@@ -838,11 +838,20 @@ function broadcastSnapshot() {
   }
 }
 
-// Run simulation & broadcast at 20 Hz
+// Run simulation & broadcast at 30 Hz for smooth online movement
 setInterval(() => {
-  stepSimulation(0.05);
+  stepSimulation(1 / 30);
   broadcastSnapshot();
-}, 50);
+}, 33);
+
+// Keepalive ping so cloud proxies (Render) never drop WebSocket connections
+setInterval(() => {
+  const ping = Buffer.from([0x89, 0x00]);
+  for (const ws of wsClients) {
+    if (ws.destroyed || !ws.writable) { wsClients.delete(ws); continue; }
+    try { ws.write(ping); } catch (e) {}
+  }
+}, 25000);
 
 // ==================== HTTP SERVER ====================
 const MIME = {
@@ -889,6 +898,7 @@ server.on('upgrade', (req, socket) => {
     `Sec-WebSocket-Accept: ${accept}`,
     '\r\n'
   ].join('\r\n'));
+  socket.setNoDelay(true);
   socket.heroId = null;
   wsClients.add(socket);
   const state = { buf: Buffer.alloc(0) };

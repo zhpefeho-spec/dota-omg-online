@@ -535,13 +535,13 @@
 
   let ws = null, myId = null, myName = localStorage.getItem('dota_omg_name') || '';
   let myHeroIdx = 0, mySkills = rollDraft(), controlMode = 'dota';
-  let joined = false, camZoom = 0.88, cam = { x: WORLD_W/2, y: WORLD_H/2, shake: 0 };
+  let joined = false, pendingJoin = false, camZoom = 1.0, cam = { x: WORLD_W/2, y: WORLD_H/2, shake: 0 };
   let mouse = { sx: viewW/2, sy: viewH/2, wx: WORLD_W/2, wy: WORLD_H/2 };
   let keys = {}, lastWasd = { x: 0, y: 0 };
   let snap = { heroes: [], loot: [], proj: [], zones: [], lb: { kills: [], survival: [] }, online: 0 };
   let beams = [], particles = [], floatTexts = [], killFeed = [];
   let simTime = 0, lastBanner = 0, lastCastFlash = [0,0,0,0], lbTab = 'kills';
-  let prevHeroPos = {}, heroAnim = {};
+  let prevHeroPos = {}, heroAnim = {}, smoothHero = {};
 
   document.getElementById('playerNameInput').value = myName;
 
@@ -581,12 +581,15 @@
     ws.onopen = () => {
       document.getElementById('connDot').classList.add('ok');
       document.getElementById('connText').textContent = '已联机';
-      if (joined && myName) wsSend({ t: 'join', name: myName, arch: HERO_ROSTER[myHeroIdx].id, skills: mySkills });
+      if ((joined || pendingJoin) && myName) {
+        pendingJoin = false;
+        wsSend({ t: 'join', name: myName, arch: HERO_ROSTER[myHeroIdx].id, skills: mySkills });
+      }
     };
     ws.onclose = () => {
       document.getElementById('connDot').classList.remove('ok');
       document.getElementById('connText').textContent = '重连中...';
-      setTimeout(connectWs, 1800);
+      setTimeout(connectWs, 900);
     };
     ws.onmessage = e => {
       try {
@@ -659,18 +662,32 @@
     mouse.wx = clamp(cam.x + (mouse.sx - viewW/2) / camZoom, 0, WORLD_W);
     mouse.wy = clamp(cam.y + (mouse.sy - viewH/2) / camZoom, 0, WORLD_H);
 
-    // Follow player
+    // Smooth client-side interpolation for every hero (eliminates stutter/blur!)
+    const lerpK = Math.min(1, dt * 16);
+    for (const h of snap.heroes) {
+      let s = smoothHero[h.id];
+      if (!s || Math.hypot(h.x - s.x, h.y - s.y) > 260) {
+        smoothHero[h.id] = s = { x: h.x, y: h.y };
+      } else {
+        s.x += (h.x - s.x) * lerpK;
+        s.y += (h.y - s.y) * lerpK;
+      }
+    }
+
+    // Follow player smoothly
     const me = snap.heroes.find(h => h.id === myId);
-    const tx = (joined && me) ? me.x : WORLD_W/2, ty = (joined && me) ? me.y : WORLD_H/2;
-    cam.x += (tx - cam.x) * Math.min(1, dt * 7);
-    cam.y += (ty - cam.y) * Math.min(1, dt * 7);
+    const meS = me ? (smoothHero[me.id] || me) : null;
+    const tx = (joined && meS) ? meS.x : WORLD_W/2, ty = (joined && meS) ? meS.y : WORLD_H/2;
+    cam.x += (tx - cam.x) * Math.min(1, dt * 9);
+    cam.y += (ty - cam.y) * Math.min(1, dt * 9);
     cam.shake = Math.max(0, cam.shake - dt * 26);
 
     ctx.save();
     ctx.fillStyle = '#0f160d'; ctx.fillRect(0, 0, viewW, viewH);
-    ctx.translate(viewW/2 + (Math.random()-0.5)*cam.shake, viewH/2 + (Math.random()-0.5)*cam.shake);
-    ctx.scale(camZoom, camZoom);
-    ctx.translate(-cam.x, -cam.y);
+    const camRx = Math.round(cam.x), camRy = Math.round(cam.y);
+    ctx.translate(Math.round(viewW/2 + (Math.random()-0.5)*cam.shake), Math.round(viewH/2 + (Math.random()-0.5)*cam.shake));
+    if (camZoom !== 1) ctx.scale(camZoom, camZoom);
+    ctx.translate(-camRx, -camRy);
 
     ctx.drawImage(terrainCanvas, 0, 0);
 
@@ -746,34 +763,36 @@
       ctx.restore();
     }
 
-    // Heroes (HAND-PAINTED SPRITE IMAGES!)
+    // Heroes (Cute War3 3/4-view Models with silky smooth interpolation!)
     const sorted = snap.heroes.slice().sort((a,b) => a.y - b.y);
     for (const h of sorted) {
       if (!h.alive) continue;
-      const prev = prevHeroPos[h.id] || { x: h.x, y: h.y };
-      const spdNow = Math.hypot(h.x - prev.x, h.y - prev.y);
-      prevHeroPos[h.id] = { x: h.x, y: h.y };
+      const sh = smoothHero[h.id] || h;
+      const hx = sh.x, hy = sh.y;
+      const prev = prevHeroPos[h.id] || { x: hx, y: hy };
+      const spdNow = Math.hypot(hx - prev.x, hy - prev.y);
+      prevHeroPos[h.id] = { x: hx, y: hy };
       const anim = heroAnim[h.id] || (heroAnim[h.id] = { walk: 0 });
-      if (spdNow > 0.4) anim.walk += spdNow * 0.22;
+      if (spdNow > 0.25) anim.walk += spdNow * 0.22;
       const isMe = h.id === myId;
 
       ctx.save();
-      if (h.rad) { ctx.beginPath(); ctx.ellipse(h.x, h.y+8, 175, 130, 0, 0, Math.PI*2); ctx.strokeStyle = 'rgba(255,210,65,0.34)'; ctx.lineWidth = 3; ctx.stroke(); }
-      if (h.sp) { ctx.beginPath(); ctx.ellipse(h.x, h.y+2, 118, 86, 0, simTime*16, simTime*16+Math.PI*1.45); ctx.strokeStyle = 'rgba(255,232,102,0.88)'; ctx.lineWidth = 8; ctx.stroke(); }
+      if (h.rad) { ctx.beginPath(); ctx.ellipse(hx, hy+8, 175, 130, 0, 0, Math.PI*2); ctx.strokeStyle = 'rgba(255,210,65,0.34)'; ctx.lineWidth = 3; ctx.stroke(); }
+      if (h.sp) { ctx.beginPath(); ctx.ellipse(hx, hy+2, 118, 86, 0, simTime*16, simTime*16+Math.PI*1.45); ctx.strokeStyle = 'rgba(255,232,102,0.88)'; ctx.lineWidth = 8; ctx.stroke(); }
       if (h.cs > 0) {
         const ca = h.cs / 0.24;
-        ctx.beginPath(); ctx.ellipse(h.x, h.y+10, 30+(1-ca)*30, (30+(1-ca)*30)*0.58, 0, 0, Math.PI*2);
+        ctx.beginPath(); ctx.ellipse(hx, hy+10, 30+(1-ca)*30, (30+(1-ca)*30)*0.58, 0, 0, Math.PI*2);
         ctx.strokeStyle = `rgba(110,235,255,${ca*0.85})`; ctx.lineWidth = 3.5; ctx.stroke();
       }
       // Shadow + War3 Selection Ring
-      ctx.beginPath(); ctx.ellipse(h.x+5, h.y+13, 28, 14, 0.08, 0, Math.PI*2); ctx.fillStyle = 'rgba(0,0,0,0.48)'; ctx.fill();
-      ctx.beginPath(); ctx.ellipse(h.x, h.y+10, 30, 16, 0, 0, Math.PI*2);
+      ctx.beginPath(); ctx.ellipse(hx+5, hy+13, 28, 14, 0.08, 0, Math.PI*2); ctx.fillStyle = 'rgba(0,0,0,0.48)'; ctx.fill();
+      ctx.beginPath(); ctx.ellipse(hx, hy+10, 30, 16, 0, 0, Math.PI*2);
       ctx.strokeStyle = isMe ? '#4dff79' : (h.isAI ? '#ff5555' : '#ffaa33'); ctx.lineWidth = isMe ? 3 : 2; ctx.stroke();
 
       // Cute 3/4-view War3 Hero Model
       const facingLeft = Math.cos(h.a) < -0.05;
       ctx.save();
-      ctx.translate(h.x, h.y + 4);
+      ctx.translate(hx, hy + 4);
       if (facingLeft) ctx.scale(-1, 1);
       drawCuteHero(ctx, h.arch, {
         walk: anim.walk,
@@ -781,7 +800,7 @@
         cast: h.cs > 0 ? (1 - h.cs/0.24) : 0,
         time: simTime,
         flash: !!h.hf,
-        moving: spdNow > 0.4
+        moving: spdNow > 0.25
       });
       ctx.restore();
 
@@ -789,24 +808,24 @@
       if (h.arch === 'invoker') {
         ['#5ce1ff','#e085ff','#ff8833'].forEach((col, i) => {
           const a = simTime*3.5 + i*2.094;
-          ctx.beginPath(); ctx.arc(h.x+Math.cos(a)*30, h.y-30+Math.sin(a)*12, 5, 0, Math.PI*2);
+          ctx.beginPath(); ctx.arc(hx+Math.cos(a)*30, hy-30+Math.sin(a)*12, 5, 0, Math.PI*2);
           ctx.fillStyle = col; ctx.fill();
         });
       }
       // Slash arc on attack
       if (h.sw > 0) {
         const sa = h.sw / 0.22;
-        ctx.save(); ctx.translate(h.x, h.y - 16); ctx.rotate(h.a);
+        ctx.save(); ctx.translate(hx, hy - 16); ctx.rotate(h.a);
         ctx.beginPath(); ctx.arc(10, 0, 42, -1.0, 1.0); ctx.strokeStyle = `rgba(255,215,90,${sa*0.8})`; ctx.lineWidth = 9*sa; ctx.stroke();
         ctx.beginPath(); ctx.arc(10, 0, 40, -0.9, 0.9); ctx.strokeStyle = `rgba(255,255,240,${sa})`; ctx.lineWidth = 3.5*sa; ctx.stroke();
         ctx.restore();
       }
       // Status rings
-      if (h.st) { for (let i=0;i<3;i++) { const a=simTime*7+i*2.094; ctx.fillStyle='#ffe066'; ctx.beginPath(); ctx.arc(h.x+Math.cos(a)*16,h.y-66+Math.sin(a)*5,3.2,0,Math.PI*2); ctx.fill(); } }
-      if (h.sl) { ctx.beginPath(); ctx.ellipse(h.x, h.y+10, 34, 18, 0, 0, Math.PI*2); ctx.strokeStyle='rgba(115,225,255,0.7)'; ctx.lineWidth=2; ctx.stroke(); }
+      if (h.st) { for (let i=0;i<3;i++) { const a=simTime*7+i*2.094; ctx.fillStyle='#ffe066'; ctx.beginPath(); ctx.arc(hx+Math.cos(a)*16,hy-66+Math.sin(a)*5,3.2,0,Math.PI*2); ctx.fill(); } }
+      if (h.sl) { ctx.beginPath(); ctx.ellipse(hx, hy+10, 34, 18, 0, 0, Math.PI*2); ctx.strokeStyle='rgba(115,225,255,0.7)'; ctx.lineWidth=2; ctx.stroke(); }
 
       // War3 Segmented HP Bar + Name
-      const bw = 66, bh = 8, bx = h.x - bw/2, by = h.y - 78;
+      const bw = 66, bh = 8, bx = Math.round(hx - bw/2), by = Math.round(hy - 78);
       ctx.fillStyle = '#090909'; ctx.fillRect(bx-1, by-1, bw+2, bh+2);
       const r = clamp(h.hp / Math.max(1, h.mhp), 0, 1);
       ctx.fillStyle = isMe ? '#38d94d' : (h.isAI ? '#eb4034' : '#ffaa33');
@@ -814,8 +833,8 @@
       const segs = Math.min(14, Math.floor(h.mhp / 250));
       ctx.fillStyle = 'rgba(0,0,0,0.58)'; for (let i=1;i<segs;i++) ctx.fillRect(bx+bw*(i/segs), by, 1, bh);
       ctx.font = 'bold 11px "Microsoft YaHei", sans-serif';
-      ctx.fillStyle = '#000'; ctx.fillText(h.name, h.x+1, by-7);
-      ctx.fillStyle = isMe ? '#9effab' : (h.isAI ? '#ffd8b8' : '#ffe27a'); ctx.fillText(h.name, h.x, by-8);
+      ctx.fillStyle = '#000'; ctx.fillText(h.name, Math.round(hx)+1, by-7);
+      ctx.fillStyle = isMe ? '#9effab' : (h.isAI ? '#ffd8b8' : '#ffe27a'); ctx.fillText(h.name, Math.round(hx), by-8);
       ctx.restore();
     }
 
@@ -1024,10 +1043,15 @@
   document.getElementById('btnStart').addEventListener('click', () => {
     const val = document.getElementById('playerNameInput').value.trim();
     if (!val) { document.getElementById('nameErr').textContent = '请先输入你的玩家昵称再进入游戏！'; return; }
-    if (!ws || ws.readyState !== 1) { document.getElementById('nameErr').textContent = '正在连接服务器，请稍候...'; return; }
-    document.getElementById('nameErr').textContent = '正在校验昵称...';
     myName = val.slice(0, 16);
     unlockAudio();
+    if (!ws || ws.readyState !== 1) {
+      pendingJoin = true;
+      document.getElementById('nameErr').textContent = '正在连接服务器，连接成功后将自动进入...';
+      if (!ws || ws.readyState === 3) connectWs();
+      return;
+    }
+    document.getElementById('nameErr').textContent = '正在校验昵称...';
     wsSend({ t: 'join', name: myName, arch: HERO_ROSTER[myHeroIdx].id, skills: mySkills });
   });
   document.getElementById('btnReroll').addEventListener('click', () => { if (joined) wsSend({ t: 'reroll' }); });
