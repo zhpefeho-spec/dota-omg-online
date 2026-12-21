@@ -209,6 +209,7 @@
 <div id="topBar">
   <div class="tb-stat"><span class="conn-dot" id="connDot"></span><span class="tb-label" id="connText">连接中</span></div>
   <div class="tb-sep"></div>
+  <div class="tb-stat"><span class="tb-label">房间</span><span class="tb-val" id="uiRoom">#1</span></div>
   <div class="tb-stat"><span class="tb-label">在线</span><span class="tb-val cyan" id="uiOnline">0</span></div>
   <div class="tb-stat"><span class="tb-label">击杀</span><span class="tb-val green" id="uiKills">0</span></div>
   <div class="tb-stat"><span class="tb-label">存活</span><span class="tb-val" id="uiSurvive">0s</span></div>
@@ -903,6 +904,7 @@
 
   function updateUI() {
     document.getElementById('uiOnline').textContent = snap.online || 0;
+    if (snap.roomId) document.getElementById('uiRoom').textContent = '#' + snap.roomId;
     const me = snap.heroes.find(h => h.id === myId);
     if (me) {
       document.getElementById('uiKills').textContent = me.k;
