@@ -140,10 +140,16 @@ let roomSeq = 0;
 let aiSeq = 0;
 let lbSaveTimer = 10;
 
-function createRoom() {
-  roomSeq++;
+function sanitizeRoomCode(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
+}
+
+function createRoom(customKey = null) {
+  const key = customKey ? sanitizeRoomCode(customKey) : String(++roomSeq);
+  if (rooms.has(key)) return rooms.get(key);
   const room = {
-    id: roomSeq,
+    id: key,
+    isPrivate: !!customKey,
     heroes: new Map(),
     clients: new Set(),
     groundLoot: [],
@@ -161,8 +167,19 @@ function createRoom() {
   return room;
 }
 
-function getOrCreateJoinRoom() {
+function getOrCreateJoinRoom(requestedCode = '') {
+  const code = sanitizeRoomCode(requestedCode);
+  if (code) {
+    const existing = rooms.get(code);
+    if (existing) {
+      const humans = Array.from(existing.heroes.values()).filter(h => !h.isAI).length;
+      if (humans >= MAX_HUMANS_PER_ROOM) return { error: `开黑房间「${code}」已满（最多 ${MAX_HUMANS_PER_ROOM} 人）！` };
+      return existing;
+    }
+    return createRoom(code);
+  }
   for (const room of rooms.values()) {
+    if (room.isPrivate) continue;
     const humans = Array.from(room.heroes.values()).filter(h => !h.isAI).length;
     if (humans < MAX_HUMANS_PER_ROOM) return room;
   }
@@ -642,6 +659,7 @@ function broadcastRoom(room, totalOnline) {
   const snap = {
     t: 'state',
     roomId: room.id,
+    roomHumans: Array.from(room.heroes.values()).filter(h => !h.isAI).length,
     online: totalOnline,
     heroes: Array.from(room.heroes.values()).map(h => ({
       id: h.id, name: h.name, arch: h.arch, isAI: h.isAI,
@@ -731,8 +749,12 @@ function handleClientMsg(ws, msg) {
     if (isNameTakenOnline(name, ws.heroId)) {
       sendWs(ws, { t: 'joinError', msg: `昵称「${name}」已被在线玩家占用，请换一个！` }); return;
     }
+    const roomOrErr = getOrCreateJoinRoom(msg.roomCode);
+    if (roomOrErr && roomOrErr.error) {
+      sendWs(ws, { t: 'joinError', msg: roomOrErr.error }); return;
+    }
     if (ws.room && ws.heroId) { ws.room.heroes.delete(ws.heroId); ws.room.clients.delete(ws); }
-    const room = getOrCreateJoinRoom();
+    const room = roomOrErr;
     const id = nextId('u');
     ws.room = room; ws.heroId = id;
     room.clients.add(ws);

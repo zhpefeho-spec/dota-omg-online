@@ -209,8 +209,9 @@
 <div id="topBar">
   <div class="tb-stat"><span class="conn-dot" id="connDot"></span><span class="tb-label" id="connText">连接中</span></div>
   <div class="tb-sep"></div>
-  <div class="tb-stat"><span class="tb-label">房间</span><span class="tb-val" id="uiRoom">#1</span></div>
-  <div class="tb-stat"><span class="tb-label">在线</span><span class="tb-val cyan" id="uiOnline">0</span></div>
+  <div class="tb-stat"><span class="tb-label">房间</span><span class="tb-val" id="uiRoom">#1 (0/10)</span></div>
+  <button class="tb-btn" id="btnInvite">复制邀请</button>
+  <div class="tb-stat"><span class="tb-label">全服在线</span><span class="tb-val cyan" id="uiOnline">0</span></div>
   <div class="tb-stat"><span class="tb-label">击杀</span><span class="tb-val green" id="uiKills">0</span></div>
   <div class="tb-stat"><span class="tb-label">存活</span><span class="tb-val" id="uiSurvive">0s</span></div>
   <div class="tb-stat"><span class="tb-label">死亡</span><span class="tb-val red" id="uiDeaths">0</span></div>
@@ -265,8 +266,11 @@
     <h1>DotA OMG · 精绘英雄联机大乱斗</h1>
     <div class="subtitle">全员满级 Lv.25 · 技能 0CD / 0耗蓝 · 固定标准速度 · 实时全服排行榜</div>
     <div class="name-row">
-      <label for="playerNameInput" style="color:#ffe08a;font-weight:700;">玩家昵称：</label>
-      <input id="playerNameInput" type="text" maxlength="16" placeholder="输入你的名字（必填）" />
+      <label for="playerNameInput" style="color:#ffe08a;font-weight:700;">昵称：</label>
+      <input id="playerNameInput" type="text" maxlength="16" placeholder="输入你的名字（必填）" style="width:170px;" />
+      <label for="roomCodeInput" style="color:#9cf2a8;font-weight:700;margin-left:6px;">开黑房号：</label>
+      <input id="roomCodeInput" type="text" maxlength="10" placeholder="留空随机匹配" style="width:130px;padding:8px 10px;font-size:13px;font-weight:700;background:#14110c;border:2px solid #5e7a48;border-radius:6px;color:#b8ffbe;outline:none;text-transform:uppercase;user-select:text;-webkit-user-select:text;" />
+      <button class="btn-secondary" id="btnMakeRoom" style="padding:7px 12px;font-size:12px;">创建私房</button>
     </div>
     <div id="nameErr"></div>
     <div class="hero-grid" id="heroGrid"></div>
@@ -535,6 +539,7 @@
   window.addEventListener('resize', resize); resize();
 
   let ws = null, myId = null, myName = localStorage.getItem('dota_omg_name') || '';
+  let myRoomId = '1', requestedRoom = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
   let myHeroIdx = 0, mySkills = rollDraft(), controlMode = 'dota';
   let joined = false, pendingJoin = false, camZoom = 1.0, cam = { x: WORLD_W/2, y: WORLD_H/2, shake: 0 };
   let mouse = { sx: viewW/2, sy: viewH/2, wx: WORLD_W/2, wy: WORLD_H/2 };
@@ -545,6 +550,7 @@
   let prevHeroPos = {}, heroAnim = {}, smoothHero = {};
 
   document.getElementById('playerNameInput').value = myName;
+  document.getElementById('roomCodeInput').value = requestedRoom;
 
   // ==================== TERRAIN CACHE ====================
   let terrainCanvas = null;
@@ -584,7 +590,7 @@
       document.getElementById('connText').textContent = '已联机';
       if ((joined || pendingJoin) && myName) {
         pendingJoin = false;
-        wsSend({ t: 'join', name: myName, arch: HERO_ROSTER[myHeroIdx].id, skills: mySkills });
+        wsSend({ t: 'join', name: myName, roomCode: requestedRoom, arch: HERO_ROSTER[myHeroIdx].id, skills: mySkills });
       }
     };
     ws.onclose = () => {
@@ -596,13 +602,13 @@
       try {
         const msg = JSON.parse(e.data);
       if (msg.t === 'welcome') {
-        myId = msg.id; myName = msg.name || myName; mySkills = msg.skills;
+        myId = msg.id; myName = msg.name || myName; myRoomId = msg.roomId || '1'; mySkills = msg.skills;
         localStorage.setItem('dota_omg_name', myName);
         joined = true;
         document.getElementById('nameErr').textContent = '';
         document.getElementById('overlay').style.display = 'none';
         renderSkillsUI();
-        showBanner(`欢迎 ${myName}！抢圣剑、0CD 狂轰！`, '#ffe07a');
+        showBanner(`已进入房间 #${myRoomId}！最多10人开黑！`, '#ffe07a');
       } else if (msg.t === 'joinError') {
         joined = false;
         document.getElementById('nameErr').textContent = msg.msg || '昵称不可用，请更换！';
@@ -904,7 +910,11 @@
 
   function updateUI() {
     document.getElementById('uiOnline').textContent = snap.online || 0;
-    if (snap.roomId) document.getElementById('uiRoom').textContent = '#' + snap.roomId;
+    if (snap.roomId) {
+      myRoomId = snap.roomId;
+      const rh = snap.roomHumans != null ? snap.roomHumans : snap.heroes.filter(h => !h.isAI).length;
+      document.getElementById('uiRoom').textContent = `#${snap.roomId} (${rh}/10)`;
+    }
     const me = snap.heroes.find(h => h.id === myId);
     if (me) {
       document.getElementById('uiKills').textContent = me.k;
@@ -1024,7 +1034,8 @@
     if (x !== lastWasd.x || y !== lastWasd.y) { lastWasd = { x, y }; wsSend({ t: 'wasd', x, y }); }
   }
   window.addEventListener('keydown', e => {
-    if (document.activeElement?.id === 'playerNameInput') return;
+    const tagId = document.activeElement?.id;
+    if (tagId === 'playerNameInput' || tagId === 'roomCodeInput') return;
     const k = e.key.toLowerCase(); keys[k] = true; syncWasd();
     if (!joined) return;
     if (controlMode === 'dota') {
@@ -1042,9 +1053,22 @@
     el.classList.add('active'); lbTab = el.dataset.tab; renderLeaderboard();
   }));
   document.getElementById('btnOverlayReroll').addEventListener('click', () => { mySkills = rollDraft(); renderRollCards(); renderSkillsUI(); });
+  document.getElementById('btnMakeRoom').addEventListener('click', () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = ''; for (let i=0;i<5;i++) code += chars[Math.floor(Math.random()*chars.length)];
+    document.getElementById('roomCodeInput').value = code;
+    requestedRoom = code;
+  });
+  document.getElementById('btnInvite').addEventListener('click', () => {
+    const url = `${location.origin}/?room=${encodeURIComponent(myRoomId)}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(() => showBanner(`已复制房间 #${myRoomId} 邀请链接！发给好友一起打`, '#7dffa8')).catch(() => prompt('复制此链接发给好友开黑：', url));
+    } else prompt('复制此链接发给好友开黑：', url);
+  });
   document.getElementById('btnStart').addEventListener('click', () => {
     const val = document.getElementById('playerNameInput').value.trim();
     if (!val) { document.getElementById('nameErr').textContent = '请先输入你的玩家昵称再进入游戏！'; return; }
+    requestedRoom = document.getElementById('roomCodeInput').value.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 10);
     myName = val.slice(0, 16);
     unlockAudio();
     if (!ws || ws.readyState !== 1) {
@@ -1053,8 +1077,8 @@
       if (!ws || ws.readyState === 3) connectWs();
       return;
     }
-    document.getElementById('nameErr').textContent = '正在校验昵称...';
-    wsSend({ t: 'join', name: myName, arch: HERO_ROSTER[myHeroIdx].id, skills: mySkills });
+    document.getElementById('nameErr').textContent = '正在校验昵称与房间...';
+    wsSend({ t: 'join', name: myName, roomCode: requestedRoom, arch: HERO_ROSTER[myHeroIdx].id, skills: mySkills });
   });
   document.getElementById('btnReroll').addEventListener('click', () => { if (joined) wsSend({ t: 'reroll' }); });
   document.getElementById('btnHeroSwap').addEventListener('click', () => {
