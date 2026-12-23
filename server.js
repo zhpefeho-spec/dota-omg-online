@@ -8,6 +8,47 @@ const crypto = require('crypto');
 const PORT = Number(process.env.PORT || 3000);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const LB_FILE = path.join(__dirname, 'leaderboard.json');
+const STATS_FILE = path.join(__dirname, 'stats.json');
+
+// ==================== VISIT & PLAYER STATS ====================
+let stats = {
+  pv: 0,
+  totalJoins: 0,
+  peakOnline: 0,
+  uniqueNames: [],
+  recentJoins: [],
+  startedAt: new Date().toISOString(),
+};
+function loadStats() {
+  try {
+    if (fs.existsSync(STATS_FILE)) {
+      const data = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'));
+      stats = { ...stats, ...data };
+      if (!Array.isArray(stats.uniqueNames)) stats.uniqueNames = [];
+      if (!Array.isArray(stats.recentJoins)) stats.recentJoins = [];
+    }
+  } catch (e) {}
+}
+function saveStats() {
+  try { fs.writeFileSync(STATS_FILE, JSON.stringify(stats, null, 2), 'utf8'); } catch (e) {}
+}
+function recordPageView() {
+  stats.pv = (stats.pv || 0) + 1;
+}
+function recordPlayerJoin(name, roomId) {
+  stats.totalJoins = (stats.totalJoins || 0) + 1;
+  const lower = String(name || '').toLowerCase();
+  if (lower && !stats.uniqueNames.includes(lower)) {
+    stats.uniqueNames.push(lower);
+    if (stats.uniqueNames.length > 5000) stats.uniqueNames.shift();
+  }
+  stats.recentJoins.unshift({ name, roomId, ts: new Date().toISOString() });
+  if (stats.recentJoins.length > 15) stats.recentJoins.pop();
+  const curOnline = countTotalHumans();
+  if (curOnline > (stats.peakOnline || 0)) stats.peakOnline = curOnline;
+  saveStats();
+}
+loadStats();
 
 // ==================== PERSISTENT GLOBAL LEADERBOARDS ====================
 let leaderboard = { kills: [], survival: [] };
@@ -704,7 +745,7 @@ setInterval(() => {
     }
   }
   lbSaveTimer -= 1 / 30;
-  if (lbSaveTimer <= 0) { lbSaveTimer = 10; saveLeaderboard(); }
+  if (lbSaveTimer <= 0) { lbSaveTimer = 10; saveLeaderboard(); saveStats(); }
 }, 33);
 
 // ==================== RFC 6455 WEBSOCKET SERVER ====================
@@ -759,6 +800,7 @@ function handleClientMsg(ws, msg) {
     ws.room = room; ws.heroId = id;
     room.clients.add(ws);
     const h = createHero(room, { id, name, arch: msg.arch, isAI: false, ws, skills: msg.skills });
+    recordPlayerJoin(h.name, room.id);
     sendWs(ws, { t: 'welcome', id: h.id, name: h.name, roomId: room.id, skills: h.skills, arch: h.arch });
     ensureRoomPopulation(room);
     return;
@@ -804,12 +846,63 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ ok: true, online: countTotalHumans(), rooms: rooms.size }));
     return;
   }
+  if (urlPath === '/api/stats') {
+    const curOnline = countTotalHumans();
+    if (curOnline > (stats.peakOnline || 0)) stats.peakOnline = curOnline;
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      ok: true,
+      online: curOnline,
+      rooms: rooms.size,
+      pv: stats.pv,
+      totalJoins: stats.totalJoins,
+      uniquePlayers: stats.uniqueNames.length,
+      peakOnline: stats.peakOnline,
+      startedAt: stats.startedAt,
+      recentJoins: stats.recentJoins,
+      leaderboard,
+    }));
+    return;
+  }
+  if (urlPath === '/stats') {
+    const curOnline = countTotalHumans();
+    if (curOnline > (stats.peakOnline || 0)) stats.peakOnline = curOnline;
+    const rows = (stats.recentJoins || []).map(j =>
+      `<tr><td>${String(j.name).replace(/[<>&]/g,'')}</td><td>#${String(j.roomId).replace(/[<>&]/g,'')}</td><td>${new Date(j.ts).toLocaleString('zh-CN',{hour12:false})}</td></tr>`
+    ).join('') || '<tr><td colspan="3" style="opacity:.6;text-align:center;">暂无记录</td></tr>';
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DotA OMG 访问统计</title>
+<style>body{background:#12100c;color:#f3e6c2;font-family:"Microsoft YaHei",system-ui,sans-serif;max-width:680px;margin:28px auto;padding:0 16px}
+h1{color:#ffd970;margin-bottom:6px}.sub{color:#a89b7a;font-size:12px;margin-bottom:18px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:20px}
+.card{background:#1f1a12;border:1px solid #6e5730;border-radius:8px;padding:12px;text-align:center}
+.num{font-size:28px;font-weight:900;color:#6ef28d}.lbl{font-size:12px;color:#cbb88f;margin-top:4px}
+table{width:100%;border-collapse:collapse;background:#1a160f;border:1px solid #594626;border-radius:8px;overflow:hidden;font-size:13px}
+th,td{padding:8px 10px;border-bottom:1px solid #2e2517;text-align:left}th{color:#ffd970;background:#261f14}
+a{color:#7cdfff}</style></head><body>
+<h1>📊 DotA OMG 实时统计</h1>
+<div class="sub">统计起点：${new Date(stats.startedAt).toLocaleString('zh-CN',{hour12:false})} ｜ <a href="/">返回游戏</a> ｜ <a href="/api/stats">JSON接口</a></div>
+<div class="grid">
+  <div class="card"><div class="num">${stats.pv}</div><div class="lbl">页面访问 (PV)</div></div>
+  <div class="card"><div class="num">${stats.totalJoins}</div><div class="lbl">开局人次</div></div>
+  <div class="card"><div class="num">${stats.uniqueNames.length}</div><div class="lbl">独立玩家昵称</div></div>
+  <div class="card"><div class="num">${curOnline}</div><div class="lbl">当前在线</div></div>
+  <div class="card"><div class="num">${stats.peakOnline}</div><div class="lbl">最高同时在线</div></div>
+  <div class="card"><div class="num">${rooms.size}</div><div class="lbl">活跃房间数</div></div>
+</div>
+<h3>最近进入的玩家</h3>
+<table><tr><th>昵称</th><th>房间</th><th>时间</th></tr>${rows}</table>
+<p class="sub" style="margin-top:14px;">提示：Render 免费实例休眠重启或重新部署时会重置本地 stats.json / leaderboard.json。</p>
+</body></html>`);
+    return;
+  }
   if (urlPath === '/api/leaderboard') {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(leaderboard));
     return;
   }
   const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
+  if (rel === 'index.html') recordPageView();
   const full = path.join(PUBLIC_DIR, rel);
   if (!full.startsWith(PUBLIC_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) { res.writeHead(404); res.end('Not found'); return; }
   res.writeHead(200, { 'Content-Type': MIME[path.extname(full).toLowerCase()] || 'application/octet-stream' });
